@@ -10,7 +10,7 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Repository state
 
-This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no application entry point — `index.ts` was intentionally removed; the product is the Workspace image built by `src/Dockerfile` (see **Workspace image**). The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` passes even before any source file exists.
+This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no application entry point — `index.ts` was intentionally removed; the product is the Workspace image built by `src/Dockerfile` (see **Workspace image**). The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, a test suite of two (see **Testing**), Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` covers them like every other file.
 
 ## Workspace image
 
@@ -19,16 +19,18 @@ This is a GitHub template for Bun-based DevOps projects (created with `bun init`
 - The Webtop image is supervised by s6-overlay, and this repository adds services to its tree under `src/s6-overlay/s6-rc.d/<service>/`. A service keeps its logic in `run.sh`, a file ShellCheck and Prettier cover.
 - s6 requires a longrun's entry point to be named `run`: that file is a two-line shim that execs `run.sh`, and the one shell file `lint:sh` cannot see. A oneshot has no `run`: its `up` file names its `run.sh`.
 - Both use the absolute path `/etc/s6-overlay/s6-rc.d/<service>/run.sh`: s6 copies only `run` into its compiled database, so a path relative to the script does not resolve.
-- A service starts at boot only with an empty file of its name in `src/s6-overlay/s6-rc.d/user/contents.d/`.
-- To check the image by hand, use a uniquely named throwaway container with its own named volume, and remove both afterwards: `docker run --detach --name <name> --privileged --mount type=volume,source=<name>-config,target=/config --publish 127.0.0.1::22 workspace-webtop:local`.
+- A service starts at boot only with an empty file of its name in `src/s6-overlay/s6-rc.d/user/contents.d/`. The unit suite checks every service in the tree against this contract.
+- `tests/fixtures/docker-compose.yml` is the runtime posture above as the container suite runs it — `privileged: true`, a named volume at `/config`, port 22 published ephemerally on the loopback — and the reference the README's compose snippet renders.
+- To check the image by hand, use a uniquely named throwaway container with its own named volume, and remove both afterwards: `docker run --detach --name <name> --privileged --mount type=volume,source=<name>-config,target=/config --publish 127.0.0.1::22 workspace-webtop:local`. Never touch the Workspace containers that are running on the host.
 
 ## Commands
 
 - `bun install` — install dependencies (also activates the git hooks, via the `prepare` script)
 - `bun run <file>` — run a script directly
-- `bun test` — run all tests; `bun test path/to/file.test.ts` for one file, `bun test -t "<name>"` for one test
+- `bun test` — run both suites; `bun test tests/unit` for the unit suite alone, `bun test tests/container` for the container suite alone, `bun test -t "<name>"` for one test
 - `bun run lint` / `bun run lint:fix` — Biome check (TS family), with and without auto-fix
 - `bun run lint:sh` — ShellCheck over the tracked shell scripts
+- `bun run lint:compose` — validate the Compose fixture (`docker compose config --quiet`, client-side)
 - `bun run format` / `bun run format:check` — Prettier write/check (markdown, YAML, shell, Dockerfile)
 - `bun run typecheck` — `tsc --noEmit`
 - `bun run agents:generate` / `bun run agents:check` — regenerate the per-agent configuration from `.rulesync/` (rules, skills, MCP, permissions), and verify the generated files are up to date
@@ -48,6 +50,22 @@ This is a GitHub template for Bun-based DevOps projects (created with `bun init`
 - `package.json` keys are kept sorted (`useSortedPackageJson`).
 
 `bun run lint:fix` and the pre-commit lint-staged fixers correct style automatically, but matching it upfront avoids churn.
+
+## Testing
+
+`bun test` runs two suites; the commands are under **Commands**. Consult the `tdd` skill before adding a test.
+
+- **Unit** (`tests/unit/`) needs no Docker and runs in the pre-commit hook and in CI: the test helpers, the image sources read as files, and `init-ssh-host-keys/run.sh` under PATH shims.
+- **Container** (`tests/container/`) builds the image and runs it through `tests/fixtures/docker-compose.yml`: the image contract, the Embedded Docker as `abc`, persistence across a Restart and a Recreation, the SSH server and the host keys. It stays outside the hooks because it builds an image. Without Docker it skips with a visible notice; under `CI` the same condition throws, so a required check never passes with everything skipped.
+
+How the suites are written:
+
+- Test at a seam, and take every expected value from the repository — `src/`, the ADRs, the README — rather than writing it a second time. The readers in `tests/helpers/` turn those files into the values the tests assert against.
+- Drive Docker as an argument vector interpolated into Bun Shell, one argument per element. A `--format` template rides a variable: written as template text, Bun Shell parses its `{{ … }}` as its own syntax.
+- The test stack takes its name per worktree from `tests/.env`, written by `tests/helpers/compose-project.ts`, and every name a test makes up derives from it. Resolve ports at run time, on every use: the published SSH port is ephemeral and changes at every start of the Workspace container.
+- Run a shell script under test with a stand-in first on `PATH` that records its argv. The technique reaches what a script calls through `PATH`: `init-ssh-host-keys/run.sh` names its key directory by a fixed absolute path, so the container suite proves its other branches with the real tools.
+- The SSH tests run the host's `ssh` with `-F /dev/null` and a throwaway `known_hosts`, so a personal configuration cannot change what they prove. Space refused logins: OpenSSH's `PerSourcePenalties` drops a source address after a few, and every `ssh-keyscan` connection costs as much as a refusal.
+- `bun test tests/container --test-name-pattern "<name>"` runs one container test on its own, except the two persistence tests, which build on the Embedded Docker tests.
 
 ## Bun over Node.js
 
@@ -70,18 +88,6 @@ Default to using Bun instead of Node.js.
 - `WebSocket` is built-in. Don't use `ws`.
 - Prefer `Bun.file` over `node:fs`'s readFile/writeFile
 - Bun.$`ls` instead of execa.
-
-### Testing
-
-Use `bun test` to run tests.
-
-```ts#index.test.ts
-import { test, expect } from "bun:test";
-
-test("hello world", () => {
-  expect(1).toBe(1);
-});
-```
 
 ### Frontend
 
@@ -175,7 +181,7 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root, created lazily
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`: `bun install --frozen-lockfile`, `bun run lint`, `bun run format:check`, `bun run agents:check` and `bun run typecheck`, with Bun taken from the `packageManager` field in `package.json`. ShellCheck is local-only for now (the runner image ships a version older than the one the README requires). When a gate is added to the pre-commit hook — `bun test`, once tests exist — add it to the workflow too, and the other way around: the hook protects commits, the workflow protects what bots and other people push.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main`: `bun install --frozen-lockfile`, `bun run lint`, `bun run format:check`, `bun run agents:check`, `bun run typecheck` and `bun test tests/unit`, with Bun taken from the `packageManager` field in `package.json`. The container suite is not part of CI: it builds the image. ShellCheck is local-only for now (the runner image ships a version older than the one the README requires). When a gate is added to the pre-commit hook, add it to the workflow too, and the other way around: the hook protects commits, the workflow protects what bots and other people push.
 
 ## Dependency updates
 

@@ -39,3 +39,8 @@ jobs:
 
       - name: Type-check
         run: bun run typecheck
+
+      # The unit suite needs no Docker; the container suite is not a CI gate
+      # yet.
+      - name: Test (unit suite)
+        run: bun test tests/unit
