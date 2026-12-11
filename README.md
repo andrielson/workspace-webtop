@@ -2,8 +2,9 @@
 
 A GitHub template for Bun-based DevOps projects: the quality tooling, git
 hooks, continuous integration and agent tooling are prewired — bring your
-own code. There is no entry point (`index.ts` was intentionally removed);
-start from whatever the derived project needs.
+own code. There is no application entry point (`index.ts` was intentionally
+removed): what this repository builds is the Workspace image described
+below.
 
 Generated with `bun init` (Bun v1.4.2); the tooling set is distilled from
 [rtx-workspace](https://github.com/andrielson/rtx-workspace), the first
@@ -15,8 +16,7 @@ project built on it.
 - **ShellCheck** (0.10+) — shell linting (`lint:sh` and the pre-commit
   gate). Shell _formatting_ needs no host binary: it goes through Prettier
   and `prettier-plugin-sh`.
-- **Docker** — optional; only for derived projects that validate Compose
-  files or build images.
+- **Docker** — builds and runs the Workspace image.
 
 ## Getting started
 
@@ -31,21 +31,151 @@ bun install
 points `core.hooksPath` at `.husky/_`, so a fresh clone needs zero manual
 setup.
 
+## The Workspace image
+
+`src/Dockerfile` builds the **Workspace image**: the
+[Webtop image](https://docs.linuxserver.io/images/docker-webtop/) from
+LinuxServer.io (an Ubuntu desktop in the browser, `linuxserver/webtop:ubuntu-xfce`)
+plus a working **Embedded Docker** and an **SSH server**. The terms are
+defined in [`GLOSSARY.md`](GLOSSARY.md).
+
+### Build
+
+The build context is `src/`:
+
+```bash
+docker build --tag workspace-webtop:local src
+```
+
+The base is the rolling `ubuntu-xfce` tag pinned by digest. Renovate follows
+the digest and proposes the upstream builds as pull requests (see
+[Dependency updates](#dependency-updates)), so a base bump is never done by
+hand.
+
+### Run
+
+The Workspace image needs three things from the host. With Docker Compose:
+
+```yaml
+services:
+  workspace:
+    image: workspace-webtop:local
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+    ports:
+      - target: 22
+        published: 2222
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: workspace-config
+        target: /config
+
+volumes:
+  workspace-config:
+```
+
+- **`privileged: true`** — the upstream `svc-docker` service starts the
+  **Embedded Docker** daemon only in a privileged container (with
+  `START_DOCKER=true`, the image default; `START_DOCKER=false` keeps the
+  daemon off). The Docker binaries are downloaded at first start, not baked
+  into the image.
+- **A volume at `/config`** — the home of `abc` and the only state that
+  survives a **Recreation**. `PUID` and `PGID` set the user and group `abc`
+  maps to, and they own `/config`.
+- **Port 22 published** — the **SSH server** listens on 22 inside the
+  container. Publish it on a host port, on loopback unless the network is
+  trusted.
+
+`shm_size` is not required by this image: it is the upstream recommendation
+for the desktop.
+
+### Embedded Docker
+
+`abc` runs `docker` without sudo. The daemon stores images and **Inner
+containers** under `/config/.local/share/docker` (the `data-root` in
+`src/docker/daemon.json`, see
+[ADR 0001](docs/adr/0001-docker-data-root-under-config.md)), because it
+cannot run containers on the root filesystem of the **Workspace container**
+itself. They are still there after a **Restart** and after a **Recreation**
+of the **Workspace container**. A running **Inner container** does not come
+back by itself when the daemon does: it stays listed as exited. Start it
+again with `docker start`, or run it with `--restart unless-stopped` and the
+daemon starts it.
+
+### SSH server
+
+The **SSH server** is always on. It listens on port 22 and accepts
+public-key logins for `abc` only (`src/ssh/sshd_config`): no password, no
+`root`, no X11 forwarding. SFTP goes through OpenSSH's internal SFTP
+server.
+
+Put the public keys in `/config/.ssh/authorized_keys`, owned by `abc`
+(directory `0700`, file `0600`). From the host, for example:
+
+```bash
+docker compose exec --user abc workspace sh -c 'umask 077 && mkdir --parents /config/.ssh && cat >> /config/.ssh/authorized_keys' < ~/.id_ed25519.pub
+ssh -p 2222 abc@localhost
+```
+
+The host keys are created at first start in `/config/ssh_host_keys`, owned
+by `root`, so the server keeps its identity across a **Restart** and a
+**Recreation**. A key that is missing or unreadable is replaced at the next
+start.
+
+### Services and scripts under `src/`
+
+The Webtop image is supervised by s6-overlay, and this repository adds two
+services to its service tree:
+
+```text
+src/
+├── Dockerfile
+├── docker/daemon.json         # data-root of the Embedded Docker
+├── ssh/sshd_config            # policy of the SSH server
+└── s6-overlay/s6-rc.d/
+    ├── init-ssh-host-keys/    # oneshot: creates the host keys at first start
+    │   ├── run.sh
+    │   ├── type               # oneshot
+    │   └── up                 # names the script s6 runs
+    ├── svc-ssh/               # longrun: sshd in the foreground
+    │   ├── run                # shim that execs run.sh
+    │   ├── run.sh
+    │   └── type               # longrun
+    └── user/contents.d/       # one empty file per service, so s6 starts it
+```
+
+A service keeps its logic in `run.sh`, a file ShellCheck and Prettier cover
+like any `*.sh`. s6 requires a longrun's entry point to be named `run`, so
+`svc-ssh/run` is a two-line shim that execs `run.sh`; it is the one shell
+file `lint:sh` cannot see. A oneshot has no `run`: its `up` file names the
+script directly. Both use the absolute path
+`/etc/s6-overlay/s6-rc.d/<service>/run.sh`, because s6 copies only `run`
+into its compiled database.
+
+To add a service, create its directory under `src/s6-overlay/s6-rc.d/` —
+the Dockerfile merges the tree into `/etc/s6-overlay/` — and add an empty
+file with the same name under `user/contents.d/`, or s6 never starts it.
+
 ## Commands
 
-| Command                   | What it does                                                                                 |
-| ------------------------- | -------------------------------------------------------------------------------------------- |
-| `bun install`             | Install dependencies (and activate the git hooks)                                            |
-| `bun run lint`            | Biome check (TS family)                                                                      |
-| `bun run lint:fix`        | Biome check with auto-fix                                                                    |
-| `bun run lint:sh`         | ShellCheck over the tracked shell scripts outside `skills/` directories                      |
-| `bun run format`          | Prettier write (markdown/YAML/shell/Dockerfile)                                              |
-| `bun run format:check`    | Prettier check, no changes applied                                                           |
-| `bun run typecheck`       | `tsc --noEmit`                                                                               |
-| `bun run agents:generate` | Regenerate the per-agent files from `.rulesync/`, and mirror the skills in `.agents/skills/` |
-| `bun run agents:check`    | Fail when the generated agent files are out of date                                          |
-| `bun test`                | Run the test suite ([Bun's test runner](https://bun.com/docs/test-writer) is built in)       |
-| `bun build <entry>`       | Bundle an entrypoint (`.ts`, `.html`, `.css`)                                                |
+| Command                                         | What it does                                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `bun install`                                   | Install dependencies (and activate the git hooks)                                            |
+| `bun run lint`                                  | Biome check (TS family)                                                                      |
+| `bun run lint:fix`                              | Biome check with auto-fix                                                                    |
+| `bun run lint:sh`                               | ShellCheck over the tracked shell scripts outside `skills/` directories                      |
+| `bun run format`                                | Prettier write (markdown/YAML/shell/Dockerfile)                                              |
+| `bun run format:check`                          | Prettier check, no changes applied                                                           |
+| `bun run typecheck`                             | `tsc --noEmit`                                                                               |
+| `bun run agents:generate`                       | Regenerate the per-agent files from `.rulesync/`, and mirror the skills in `.agents/skills/` |
+| `bun run agents:check`                          | Fail when the generated agent files are out of date                                          |
+| `bun test`                                      | Run the test suite ([Bun's test runner](https://bun.com/docs/test-writer) is built in)       |
+| `bun build <entry>`                             | Bundle an entrypoint (`.ts`, `.html`, `.css`)                                                |
+| `docker build --tag workspace-webtop:local src` | Build the Workspace image (context: `src/`)                                                  |
 
 ## Lint, formatting and type checking
 
@@ -78,9 +208,10 @@ identical to their source. Biome, Prettier and ShellCheck alike skip them
 (see [Agent tooling](#agent-tooling)).
 
 `.shellcheckrc` holds the ShellCheck policy (bash dialect, optional rules
-enabled, known-noise codes disabled). `lint:sh` targets every tracked shell
-script outside `skills/` directories (`git ls-files`), so it respects
-`.gitignore` and stays a no-op until the project adds scripts.
+enabled, known-noise codes disabled). `lint:sh` targets every tracked `*.sh`
+file outside `skills/` directories (`git ls-files`), so it respects
+`.gitignore`. The one shell file it cannot see is the extensionless
+`svc-ssh/run` shim (see [Services and scripts under `src/`](#services-and-scripts-under-src)).
 
 ## Git hooks (Husky)
 
@@ -119,7 +250,7 @@ Bun comes from the `packageManager` field in `package.json`
 (`bun-version-file` in `oven-sh/setup-bun`), so CI runs the same Bun
 version as the local hooks. ShellCheck stays out of CI for now: the
 GitHub-hosted runner image ships a version older than the one listed in
-Prerequisites, and the template has no shell scripts yet.
+Prerequisites.
 
 ## Dependency updates
 
