@@ -1,7 +1,7 @@
 // Pre-commit hook: run the lint-staged fixers (Biome on the TS family,
 // Prettier on markdown/yaml/shell/Dockerfile), then the blocking gates:
 // ShellCheck on staged shell files, a check that the rulesync-generated agent
-// files are up to date, and the full type check.
+// files are up to date, the full type check and the unit suite.
 // Husky runs the extensionless shell shim `pre-commit`, which delegates here.
 // To skip it in an emergency: `git commit --no-verify`.
 import { $ } from 'bun'
@@ -50,5 +50,16 @@ if (agentsCheck.exitCode !== 0) {
 const typecheck = await $`bun run typecheck`.nothrow()
 if (typecheck.exitCode !== 0) {
   console.error("pre-commit: type checking failed. Run 'bun run typecheck' for details.")
+  process.exit(1)
+}
+
+// The unit suite needs no Docker and runs in well under a second; its output
+// is only worth reading when it fails. The container suite is deliberately
+// not among the gates: it builds an image, so it stays outside the hooks.
+const unitSuite = await $`bun test tests/unit`.quiet().nothrow()
+if (unitSuite.exitCode !== 0) {
+  console.error(unitSuite.stdout.toString())
+  console.error(unitSuite.stderr.toString())
+  console.error("pre-commit: the unit suite failed. Run 'bun test tests/unit' for details.")
   process.exit(1)
 }

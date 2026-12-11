@@ -16,7 +16,10 @@ project built on it.
 - **ShellCheck** (0.10+) — shell linting (`lint:sh` and the pre-commit
   gate). Shell _formatting_ needs no host binary: it goes through Prettier
   and `prettier-plugin-sh`.
-- **Docker** — builds and runs the Workspace image.
+- **Docker** — builds and runs the Workspace image, and runs the container
+  suite (see [Testing](#testing)); everything else stays green without it.
+- **OpenSSH client** (`ssh`, `ssh-keygen`) — only for the SSH tests of the
+  container suite; everything else stays green without it.
 
 ## Getting started
 
@@ -93,6 +96,10 @@ volumes:
 `shm_size` is not required by this image: it is the upstream recommendation
 for the desktop.
 
+The test suite runs this same posture: `tests/fixtures/docker-compose.yml`
+carries it with a `build:` and an ephemeral port on the loopback, in place
+of the image tag and the fixed port.
+
 ### Embedded Docker
 
 `abc` runs `docker` without sudo. The daemon stores images and **Inner
@@ -160,6 +167,44 @@ To add a service, create its directory under `src/s6-overlay/s6-rc.d/` —
 the Dockerfile merges the tree into `/etc/s6-overlay/` — and add an empty
 file with the same name under `user/contents.d/`, or s6 never starts it.
 
+## Testing
+
+One command runs everything:
+
+```bash
+bun test
+```
+
+Two suites:
+
+- **Unit** (`tests/unit/`) — the test helpers; the image sources read as
+  files (the Dockerfile's base reference, exposed port and copies, the daemon
+  configuration, the SSH policy, the s6 service tree against its contract);
+  and the host-key script run with stand-in commands first on `PATH`. No
+  Docker, well under a second. The pre-commit hook and CI run it.
+- **Container** (`tests/container/`) — the built image, through the Compose
+  fixture in `tests/fixtures/`: its contract (the files it carries, the policy
+  `sshd -T` reports, `sshd` supervised by s6), the **Embedded Docker** as
+  `abc` (`hello-world`, and an **Inner container** answering HTTP 200 from
+  inside), persistence across a **Restart** and a **Recreation**, the **SSH
+  server** (authorized key, wrong key, `root`, the host key kept across a
+  **Recreation**) and the host-key script with the real tools.
+
+No Docker on the machine? The container suite skips with a visible notice
+instead of failing the run. In CI the same situation is a failure: a wedged
+daemon must not leave a required check green with everything skipped.
+
+The container suite builds the image itself and pulls two **Inner images**
+through the **Embedded Docker**, so expect a slow first run. It tears the
+whole project down afterwards, volumes included, so a failed run leaves
+nothing behind either. Its stack is named per worktree —
+`workspace-webtop-tests-<8 hex>`, generated into the git-ignored `tests/.env`
+— so runs from several worktrees share one daemon without colliding; two runs
+in the same worktree still do. Every port it publishes is ephemeral and bound
+to the loopback. It is one file with one lifecycle: `bun test tests/container
+--test-name-pattern "<name>"` runs a single container test, except the two
+persistence tests, which build on the **Embedded Docker** tests before them.
+
 ## Commands
 
 | Command                                         | What it does                                                                                 |
@@ -173,7 +218,10 @@ file with the same name under `user/contents.d/`, or s6 never starts it.
 | `bun run typecheck`                             | `tsc --noEmit`                                                                               |
 | `bun run agents:generate`                       | Regenerate the per-agent files from `.rulesync/`, and mirror the skills in `.agents/skills/` |
 | `bun run agents:check`                          | Fail when the generated agent files are out of date                                          |
-| `bun test`                                      | Run the test suite ([Bun's test runner](https://bun.com/docs/test-writer) is built in)       |
+| `bun test`                                      | Run both suites ([Bun's test runner](https://bun.com/docs/test-writer) is built in)          |
+| `bun test tests/unit`                           | Run the unit suite alone (no Docker)                                                         |
+| `bun test tests/container`                      | Run the container suite alone (builds the image)                                             |
+| `bun run lint:compose`                          | Validate the test Compose file (`docker compose config --quiet` — client-side)               |
 | `bun build <entry>`                             | Bundle an entrypoint (`.ts`, `.html`, `.css`)                                                |
 | `docker build --tag workspace-webtop:local src` | Build the Workspace image (context: `src/`)                                                  |
 
@@ -225,7 +273,8 @@ same files `lint` and `typecheck` cover.
   what changed (Biome and Prettier, each on the files it owns, configured
   in `.lintstagedrc.json`); then the blocking gates: ShellCheck on staged
   shell files, a check that the rulesync-generated agent files are up to
-  date, and the full type check.
+  date, the full type check and the unit suite (`bun test tests/unit`). The
+  container suite never runs in a hook: it builds an image.
 - `post-checkout` / `post-merge` — rerun `bun install` so `node_modules`
   never goes stale after a checkout, merge or pull.
 
@@ -240,11 +289,16 @@ extension for markdown, YAML, shell and Dockerfile.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs the Biome, Prettier, `tsc` and rulesync
-checks on every pull request and on every push to `main`:
+checks, and the unit suite, on every pull request and on every push to
+`main`:
 
 - `bun install --frozen-lockfile` — `bun.lock` must match `package.json`
 - `bun run lint`, `bun run format:check`, `bun run typecheck` and
   `bun run agents:check`
+- `bun test tests/unit`
+
+The container suite is not part of CI: it builds the image and pulls two
+**Inner images**, so it is run by hand (see [Testing](#testing)).
 
 Bun comes from the `packageManager` field in `package.json`
 (`bun-version-file` in `oven-sh/setup-bun`), so CI runs the same Bun

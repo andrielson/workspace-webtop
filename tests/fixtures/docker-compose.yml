@@ -1,0 +1,36 @@
+# The test-only Compose fixture: the Workspace image under test, in the
+# runtime posture the image needs. It is the reference compose the README's
+# "Run" snippet renders for users — there with an `image:` tag and a fixed
+# host port, in place of the build and the ephemeral port below.
+# No Docker-global names (`name:`, `container_name:`, no `image:` tag on the
+# build): every resource lands on Compose's project-scoped defaults under the
+# per-worktree identity from tests/helpers/compose-project.ts, so concurrent
+# worktrees never collide and a hand-built `workspace-webtop:local` is never
+# overwritten.
+services:
+  workspace:
+    build:
+      context: ../../src
+      dockerfile: Dockerfile
+    # The upstream svc-docker service starts the Embedded Docker daemon only
+    # in a privileged container.
+    privileged: true
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+    ports:
+      # Port 22 published ephemerally on the host's loopback (no `published:`
+      # host port) and resolved at runtime via `docker compose port` — a
+      # throwaway-key SSH server never reaches another interface, and
+      # concurrent worktrees never collide over a fixed host port.
+      - target: 22
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      # The volume at /config: the only state that survives a Recreation.
+      - type: volume
+        source: config
+        target: /config
+
+volumes:
+  config:
