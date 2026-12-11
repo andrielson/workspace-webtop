@@ -10,7 +10,17 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Repository state
 
-This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no entry point — `index.ts` was intentionally removed; bring your own code. The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` passes even before any source file exists.
+This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no application entry point — `index.ts` was intentionally removed; the product is the Workspace image built by `src/Dockerfile` (see **Workspace image**). The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` passes even before any source file exists.
+
+## Workspace image
+
+`src/Dockerfile` builds the Workspace image — the Webtop image plus a working Embedded Docker and an SSH server — from the `src/` context. `README.md` covers the build and the compose posture the image needs; `docs/adr/` records why the Embedded Docker keeps its data under `/config`. Use the terms of `GLOSSARY.md`.
+
+- The Webtop image is supervised by s6-overlay, and this repository adds services to its tree under `src/s6-overlay/s6-rc.d/<service>/`. A service keeps its logic in `run.sh`, a file ShellCheck and Prettier cover.
+- s6 requires a longrun's entry point to be named `run`: that file is a two-line shim that execs `run.sh`, and the one shell file `lint:sh` cannot see. A oneshot has no `run`: its `up` file names its `run.sh`.
+- Both use the absolute path `/etc/s6-overlay/s6-rc.d/<service>/run.sh`: s6 copies only `run` into its compiled database, so a path relative to the script does not resolve.
+- A service starts at boot only with an empty file of its name in `src/s6-overlay/s6-rc.d/user/contents.d/`.
+- To check the image by hand, use a uniquely named throwaway container with its own named volume, and remove both afterwards: `docker run --detach --name <name> --privileged --mount type=volume,source=<name>-config,target=/config --publish 127.0.0.1::22 workspace-webtop:local`.
 
 ## Commands
 
@@ -23,6 +33,7 @@ This is a GitHub template for Bun-based DevOps projects (created with `bun init`
 - `bun run typecheck` — `tsc --noEmit`
 - `bun run agents:generate` / `bun run agents:check` — regenerate the per-agent configuration from `.rulesync/` (rules, skills, MCP, permissions), and verify the generated files are up to date
 - `bun build <entry.ts|entry.html|entry.css>` — bundle
+- `docker build --tag workspace-webtop:local src` — build the Workspace image (context: `src/`)
 
 ## TypeScript strictness (tsconfig.json)
 

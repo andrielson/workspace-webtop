@@ -1,0 +1,20 @@
+# SSH server of the Workspace image: public-key logins for abc, on port 22.
+#
+# Authorized keys come only from /config/.ssh/authorized_keys. The host keys
+# are created at first start under /config/ssh_host_keys, so the server keeps
+# its identity after a Restart and after a Recreation (the s6 service
+# init-ssh-host-keys owns them).
+
+Port 22
+AllowUsers abc
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+X11Forwarding no
+Subsystem sftp internal-sftp
+
+HostKey /config/ssh_host_keys/ssh_host_ed25519_key
+HostKey /config/ssh_host_keys/ssh_host_ecdsa_key
+HostKey /config/ssh_host_keys/ssh_host_rsa_key

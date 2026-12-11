@@ -1,0 +1,4 @@
+#!/usr/bin/with-contenv bash
+# s6 requires this file to be named `run`. The service logic lives in run.sh,
+# the file ShellCheck and Prettier cover; this shim only hands over to it.
+exec /etc/s6-overlay/s6-rc.d/svc-ssh/run.sh "$@"
