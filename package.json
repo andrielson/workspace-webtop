@@ -1,5 +1,5 @@
 {
-  "name": "bun-devops-template",
+  "name": "workspace-webtop",
   "scripts": {
     "agents:check": "rulesync generate --check --silent && rulesync generate --check --silent --config rulesync.agents-skills.jsonc",
     "agents:generate": "rulesync generate && rulesync generate --config rulesync.agents-skills.jsonc",
