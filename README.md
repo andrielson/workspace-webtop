@@ -397,10 +397,9 @@ job sets up itself — the one place where something runs on Node rather than
 Bun. Renovate proposes their updates; those pull requests are merged by
 hand, since no pull request can exercise them.
 
-The first release creates the image on GHCR as a private package. Switch it
-to public once (package page, Settings, Change visibility) for an anonymous
-`docker pull` to work: the **Test suite** job's cache warm-up pulls
-anonymously.
+The package is public from its first release: nobody switches it by hand, and
+an anonymous `docker pull` works from then on — which is what the **Test
+suite** job's cache warm-up relies on.
 
 ## Dependency updates
 

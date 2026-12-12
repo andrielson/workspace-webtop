@@ -192,8 +192,8 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      # Missing before the first release exists, and while the package is
-      # still private: both fall through to a cold build.
+      # Missing before the first release exists: the pull finds nothing and
+      # the build is a cold one.
       - name: Pull the latest release (cache source)
         id: pull-latest
         continue-on-error: true
@@ -301,8 +301,6 @@ jobs:
             --package semantic-release@26.0.2 \
             --package @semantic-release/exec@7.1.0 \
             semantic-release
-      # ONE-TIME manual step after the first release: the push above created
-      # the GHCR package as private. Flip it to public once (package page,
-      # Settings, Danger Zone, Change visibility), or every anonymous
-      # `docker pull` of the image will keep demanding a token — the Test
-      # suite job's cache warm-up pulls anonymously.
+      # The package is public from this first push: nothing is switched by
+      # hand, and an anonymous `docker pull` works from then on — which is
+      # what the Test suite job's cache warm-up relies on.
