@@ -47,6 +47,11 @@ What the **Embedded Docker** keeps on **/config**: its images, its **Inner
 containers** and their volumes.
 _Avoid_: data-root, docker data
 
+**Container environment**:
+The environment every service of the **Workspace container** runs with: the variables the
+container was started with, plus those the **Webtop image** derives from them at boot.
+_Avoid_: environment variables, env, container env
+
 **Restart**:
 Starting the same **Workspace container** instance again, keeping everything that is in
 it.
@@ -57,7 +62,16 @@ Replacing a **Workspace container** with a new instance of the **Workspace image
 keeping only **/config**.
 _Avoid_: recreate, rebuild the container
 
+**Desktop session**:
+The session of **abc** that the **Webtop image** starts for the browser.
+_Avoid_: browser session, web session, the desktop
+
 **SSH server**:
 The OpenSSH server the **Workspace image** adds, which accepts public-key logins for
 **abc**.
 _Avoid_: sshd, SSH, SSH access
+
+**SSH session**:
+A login of **abc** through the **SSH server**, interactive or not, which receives the
+**Container environment** as a **Desktop session** does.
+_Avoid_: ssh connection, ssh login
