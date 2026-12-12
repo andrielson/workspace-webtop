@@ -188,7 +188,9 @@ Two suites:
   `abc` (`hello-world`, and an **Inner container** answering HTTP 200 from
   inside), persistence across a **Restart** and a **Recreation**, the **SSH
   server** (authorized key, wrong key, `root`, the host key kept across a
-  **Recreation**) and the host-key script with the real tools.
+  **Recreation**) and the host-key script with the real tools. CI runs it on
+  every pull request that is not a draft (see
+  [Continuous integration](#continuous-integration)).
 
 No Docker on the machine? The container suite skips with a visible notice
 instead of failing the run. In CI the same situation is a failure: a wedged
@@ -288,23 +290,47 @@ extension for markdown, YAML, shell and Dockerfile.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the Biome, Prettier, `tsc` and rulesync
-checks, and the unit suite, on every pull request and on every push to
-`main`:
+`.github/workflows/ci.yml` is one workflow with three jobs, triggered on
+every pull request (opened, synchronized, reopened and marked ready for
+review), on every push to `main` and on manual dispatch:
 
-- `bun install --frozen-lockfile` — `bun.lock` must match `package.json`
-- `bun run lint`, `bun run format:check`, `bun run typecheck` and
-  `bun run agents:check`
-- `bun test tests/unit`
+- **Changed paths** — diffs the commit range of the event and decides which
+  of the other two jobs the changes concern.
+- **Hygiene** — the gates of the pre-commit hook over the whole repository,
+  plus the Compose schema check: `bun install --frozen-lockfile`, then
+  `bun run lint`, `bun run format:check`, `bun run typecheck`,
+  `bun run lint:sh`, `bun run lint:compose`, `bun run agents:check` and
+  `bun test tests/unit`.
+- **Test suite** — `bun test`, both suites. The container suite builds the
+  **Workspace image** and pulls two **Inner images** through the **Embedded
+  Docker** (see [Testing](#testing)), which makes it the slow job. It needs
+  **Hygiene** to pass first and gets one full retry: the **Inner images**
+  come from Docker Hub, so a registry hiccup gets a second chance, while a
+  real regression fails twice.
 
-The container suite is not part of CI: it builds the image and pulls two
-**Inner images**, so it is run by hand (see [Testing](#testing)).
+The changed paths decide which of the two run. A change to `src/`, `tests/`,
+the workflow itself or the dependency manifests (`package.json`, `bun.lock`)
+runs both jobs. Any other change that is not documentation runs **Hygiene**
+only. Documentation alone (`README.md`, `GLOSSARY.md`, `docs/`) runs
+neither: no gate reads it, and the pre-commit hook formatted it on commit.
+
+The event decides the rest. A draft pull request runs **Hygiene** only;
+**Test suite** joins when the pull request is marked ready for review. A
+push to `main` runs **Hygiene** only, since a change reaches `main` through
+a pull request where the suite already ran. A manual dispatch runs both jobs
+whatever the paths. A skipped job still reports its check as skipped, so a
+required check is never left waiting.
+
+Before the suite, **Test suite** pulls the latest release of the image from
+GHCR (`ghcr.io/andrielson/workspace-webtop:latest`) and warms the build
+cache from it. Before the first release exists, the pull finds nothing and
+the build is a cold one.
 
 Bun comes from the `packageManager` field in `package.json`
 (`bun-version-file` in `oven-sh/setup-bun`), so CI runs the same Bun
-version as the local hooks. ShellCheck stays out of CI for now: the
-GitHub-hosted runner image ships a version older than the one listed in
-Prerequisites.
+version as the local hooks. ShellCheck is installed from a pinned release
+tarball, because the GitHub-hosted runner image ships a version older than
+the one listed in Prerequisites.
 
 ## Dependency updates
 

@@ -50,7 +50,7 @@ This is a GitHub template for Bun-based DevOps projects (created with `bun init`
 `bun test` runs two suites; the commands are under **Commands**. Consult the `tdd` skill before adding a test.
 
 - **Unit** (`tests/unit/`) needs no Docker and runs in the pre-commit hook and in CI: the test helpers, the image sources read as files, and `init-ssh-host-keys/run.sh` under PATH shims.
-- **Container** (`tests/container/`) builds the image and runs it through `tests/fixtures/docker-compose.yml`: the image contract, the Embedded Docker as `abc`, persistence across a Restart and a Recreation, the SSH server and the host keys. It stays outside the hooks because it builds an image. Without Docker it skips with a visible notice; under `CI` the same condition throws, so a required check never passes with everything skipped.
+- **Container** (`tests/container/`) builds the image and runs it through `tests/fixtures/docker-compose.yml`: the image contract, the Embedded Docker as `abc`, persistence across a Restart and a Recreation, the SSH server and the host keys. It stays outside the hooks because it builds an image; CI runs it in the **Test suite** job (see **Continuous integration**). Without Docker it skips with a visible notice; under `CI` the same condition throws, so a required check never passes with everything skipped.
 
 How the suites are written:
 
@@ -175,7 +175,13 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root, created lazily
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`: `bun install --frozen-lockfile`, `bun run lint`, `bun run format:check`, `bun run agents:check`, `bun run typecheck` and `bun test tests/unit`, with Bun taken from the `packageManager` field in `package.json`. The container suite is not part of CI: it builds the image. ShellCheck is local-only for now (the runner image ships a version older than the one the README requires). When a gate is added to the pre-commit hook, add it to the workflow too, and the other way around: the hook protects commits, the workflow protects what bots and other people push.
+`.github/workflows/ci.yml` has three jobs, all with Bun taken from the `packageManager` field in `package.json`:
+
+- **Changed paths** diffs the commit range of the event and gates the other two jobs. **Hygiene** runs unless only documentation changed (`README.md`, `GLOSSARY.md`, `docs/`). **Test suite** runs only when `src`, `tests`, the workflow or the dependency manifests (`package.json`, `bun.lock`) changed, and only on a pull request that is not a draft or on a manual dispatch — never on a push to `main`.
+- **Hygiene** is the gates of the pre-commit hook run over the whole repository, plus the Compose schema check (`bun run lint:compose`). ShellCheck comes from a release tarball pinned in the workflow: the runner's apt package is older than the README requires.
+- **Test suite** is `bun test` — both suites, the container suite included — with one full retry, after warming the build cache from the latest release of the image on GHCR.
+
+When a gate is added to the pre-commit hook, add it to the **Hygiene** job too, and the other way around: the hook protects commits, the workflow protects what bots and other people push. When the suites start reading a file outside `src/` and `tests/`, add its path to the tests gate of the **Changed paths** job.
 
 ## Dependency updates
 
