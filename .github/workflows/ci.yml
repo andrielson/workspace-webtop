@@ -192,7 +192,7 @@ jobs:
       - name: Install dependencies
         run: HUSKY=0 bun install --frozen-lockfile
       # Both suites: the unit suite again, then the container suite, which
-      # builds the image and pulls two Inner images through the Embedded
+      # builds the image and pulls three Inner images through the Embedded
       # Docker. Without a working Docker the container suite throws under CI
       # instead of skipping, so the job cannot pass with everything skipped.
       - name: Run the suite

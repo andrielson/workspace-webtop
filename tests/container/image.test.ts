@@ -60,9 +60,11 @@ const sshdRestartTimeoutMs = 60_000
 const embeddedDockerRestartTimeoutMs = 2 * 60_000
 
 // The Inner images the suite pulls through the Embedded Docker: the smallest
-// image that runs a command, and a web server for the published port.
+// image that runs a command, a web server for the published port, and a Linux
+// whose setuid binary the Embedded Docker data test reads back.
 const helloWorldImage = 'hello-world:latest'
 const nginxImage = 'nginx:alpine3.24'
+const setuidImage = 'ubuntu:24.04'
 // The Inner container the suite keeps for the persistence tests. It lives in
 // the Embedded Docker of the test stack, and derives from the project
 // identity like every other name the suite makes up.
@@ -413,17 +415,20 @@ describe.skipIf(dockerSuiteSkipped(isDockerAvailable(), process.env.CI !== undef
   describe('the Embedded Docker', () => {
     const asAbc = (...command: string[]): Promise<string> => inContainer('abc', command)
 
-    containerTest('keeps its data at the data-root the image ships, on the kernel overlay driver', async () => {
-      const daemon = JSON.parse(await Bun.file(daemonJsonPath).text()) as { 'data-root'?: string }
-      const info = (await asAbc('docker', 'info', '--format', driverAndRootFormat)).trim().split(' ')
-      expect(info[1]).toBe(daemon['data-root'])
-      // Docker 29 names the driver of the containerd image store overlayfs,
-      // older engines overlay2. A fuse-overlayfs fallback, or a driver that
-      // copies layers, would both fail here.
-      expect(info[0]).toMatch(/^(overlayfs|overlay2)$/)
-    })
+    containerTest(
+      'keeps the Embedded Docker data at the path the image ships, on the kernel overlay driver',
+      async () => {
+        const daemon = JSON.parse(await Bun.file(daemonJsonPath).text()) as { 'data-root'?: string }
+        const info = (await asAbc('docker', 'info', '--format', driverAndRootFormat)).trim().split(' ')
+        expect(info[1]).toBe(daemon['data-root'])
+        // Docker 29 names the driver of the containerd image store overlayfs,
+        // older engines overlay2. A fuse-overlayfs fallback, or a driver that
+        // copies layers, would both fail here.
+        expect(info[0]).toMatch(/^(overlayfs|overlay2)$/)
+      },
+    )
 
-    // The regression test for the nested-overlayfs failure (ADR 0001): with
+    // The regression test for the nested-overlayfs failure (ADR 0002): with
     // the daemon's default data-root, on the root filesystem of the
     // Workspace container, the same command exits 125 with
     // `failed to mount …: fstype: overlay … err: invalid argument`.
@@ -516,6 +521,94 @@ describe.skipIf(dockerSuiteSkipped(isDockerAvailable(), process.env.CI !== undef
         await recreate()
         expect(await listedIds()).toEqual(before)
         expect(await innerState()).toBe('exited')
+      },
+      lifecycleTimeoutMs,
+    )
+  })
+
+  // The Embedded Docker data against the init of the Webtop image. The test
+  // restarts the stack, so the block comes after the ones that build on what
+  // the Embedded Docker block leaves behind.
+  describe('the Embedded Docker data', () => {
+    // The regression test for the proot-apps reinstall (ADR 0002). The Webtop
+    // image's init-selkies-config runs `chown -R abc:abc ~/.local` whenever it
+    // (re)installs proot-apps: at first start, when a base bump changes
+    // /proot-apps/pversion, when the bwrap symlink differs. An Embedded Docker
+    // data under ~/.local was in the way of that command, file by file, and
+    // what it changed could not be restored: an Inner image lost the root
+    // ownership and the setuid bits of its files, an Inner volume its owners.
+    containerTest(
+      'keeps the owners and the setuid bits of an Inner image and an Inner volume when the Webtop image reinstalls proot-apps',
+      async () => {
+        // The version marker of proot-apps: the image's, and the copy the
+        // first start left under ~/.local/bin. A start reinstalls proot-apps
+        // when the two differ — what a base bump does.
+        const imageMarker = '/proot-apps/pversion'
+        const installedMarker = '/config/.local/bin/pversion'
+
+        // An Inner image with a setuid binary of root (su, as Ubuntu ships
+        // it), and an Inner volume with a file abc does not own. Each is read
+        // back from a container of this test's own, so the Inner container
+        // the persistence tests build on is not touched.
+        const setuidBinary = '/usr/bin/su'
+        const keptDirectory = '/kept'
+        const keptFile = `${keptDirectory}/file`
+        const foreignOwner = '999:999'
+        const keptVolume = `${project}-kept`
+        const withKeptVolume = ['--volume', `${keptVolume}:${keptDirectory}`]
+        // The root of a new volume is root's: 999 cannot write in it before
+        // it is handed over.
+        await inContainer('abc', [
+          'docker',
+          'run',
+          '--rm',
+          ...withKeptVolume,
+          setuidImage,
+          'chown',
+          foreignOwner,
+          keptDirectory,
+        ])
+        await inContainer('abc', [
+          'docker',
+          'run',
+          '--rm',
+          '--user',
+          foreignOwner,
+          ...withKeptVolume,
+          setuidImage,
+          'touch',
+          keptFile,
+        ])
+
+        // One reading: stat inside a container of this test's own — from the
+        // image alone, or with the Inner volume mounted. The setuid binary
+        // comes with the rights ls -l prints and the owner under its name (abc
+        // is `ubuntu` in this image), the file of the volume by its ids, since
+        // 999 has no name in every image.
+        const statOf = async (format: string, path: string, ...options: string[]): Promise<string> =>
+          (await inContainer('abc', ['docker', 'run', '--rm', ...options, setuidImage, 'stat', format, path])).trim()
+        const readings = async (): Promise<string[]> => [
+          await statOf('--format=%A %U:%G', setuidBinary),
+          await statOf('--format=%u:%g', keptFile, ...withKeptVolume),
+        ]
+
+        // What the reinstall has to leave as it is: a setuid binary of root,
+        // and a file abc does not own.
+        const intact = ['-rwsr-xr-x root:root', foreignOwner]
+        expect(await readings()).toEqual(intact)
+
+        // A base bump, simulated: the installed marker is made to differ from
+        // the image's.
+        await inContainer('root', ['sh', '-c', `echo 'a simulated base bump' > ${installedMarker}`])
+        expect((await runIn('root', ['cmp', '--silent', imageMarker, installedMarker])).exitCode).toBe(1)
+
+        await restart()
+
+        // The reinstall ran: the installed marker is the image's again. A
+        // start that found nothing to reinstall would leave it as it was set.
+        expect((await runIn('root', ['cmp', '--silent', imageMarker, installedMarker])).exitCode).toBe(0)
+
+        expect(await readings()).toEqual(intact)
       },
       lifecycleTimeoutMs,
     )

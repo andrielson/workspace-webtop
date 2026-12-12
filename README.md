@@ -102,16 +102,19 @@ of the image tag and the fixed port.
 
 ### Embedded Docker
 
-`abc` runs `docker` without sudo. The daemon stores images and **Inner
-containers** under `/config/.local/share/docker` (the `data-root` in
-`src/docker/daemon.json`, see
-[ADR 0001](docs/adr/0001-docker-data-root-under-config.md)), because it
-cannot run containers on the root filesystem of the **Workspace container**
-itself. They are still there after a **Restart** and after a **Recreation**
-of the **Workspace container**. A running **Inner container** does not come
-back by itself when the daemon does: it stays listed as exited. Start it
-again with `docker start`, or run it with `--restart unless-stopped` and the
-daemon starts it.
+`abc` runs `docker` without sudo. The **Embedded Docker data** — the images,
+the **Inner containers** and their volumes — is kept in `/config/.docker-data`,
+the directory `src/docker/daemon.json` names (see
+[ADR 0002](docs/adr/0002-embedded-docker-data-directory-under-config.md)): the
+daemon cannot run containers on the root filesystem of the **Workspace
+container** itself, so its data lives on the volume at /config, in a directory
+of its own that only the daemon writes to. It is still there after a
+**Restart** and after a **Recreation** of the **Workspace container**. Not to
+be confused with `/config/.docker`, the Docker CLI configuration of `abc`,
+right beside it: that one belongs to `abc`, the daemon's belongs to `root`. A
+running **Inner container** does not come back by itself when the daemon does:
+it stays listed as exited. Start it again with `docker start`, or run it with
+`--restart unless-stopped` and the daemon starts it.
 
 ### SSH server
 
@@ -141,7 +144,7 @@ services to its service tree:
 ```text
 src/
 ├── Dockerfile
-├── docker/daemon.json         # data-root of the Embedded Docker
+├── docker/daemon.json         # where the Embedded Docker data lives
 ├── ssh/sshd_config            # policy of the SSH server
 └── s6-overlay/s6-rc.d/
     ├── init-ssh-host-keys/    # oneshot: creates the host keys at first start
@@ -186,17 +189,18 @@ Two suites:
   fixture in `tests/fixtures/`: its contract (the files it carries, the policy
   `sshd -T` reports, `sshd` supervised by s6), the **Embedded Docker** as
   `abc` (`hello-world`, and an **Inner container** answering HTTP 200 from
-  inside), persistence across a **Restart** and a **Recreation**, the **SSH
-  server** (authorized key, wrong key, `root`, the host key kept across a
-  **Recreation**) and the host-key script with the real tools. CI runs it on
-  every pull request that is not a draft (see
+  inside), persistence across a **Restart** and a **Recreation**, the
+  **Embedded Docker data** intact when the Webtop image reinstalls its
+  proot-apps, the **SSH server** (authorized key, wrong key, `root`, the host
+  key kept across a **Recreation**) and the host-key script with the real
+  tools. CI runs it on every pull request that is not a draft (see
   [Continuous integration](#continuous-integration)).
 
 No Docker on the machine? The container suite skips with a visible notice
 instead of failing the run. In CI the same situation is a failure: a wedged
 daemon must not leave a required check green with everything skipped.
 
-The container suite builds the image itself and pulls two **Inner images**
+The container suite builds the image itself and pulls three **Inner images**
 through the **Embedded Docker**, so expect a slow first run. It tears the
 whole project down afterwards, volumes included, so a failed run leaves
 nothing behind either. Its stack is named per worktree —
@@ -302,7 +306,7 @@ review), on every push to `main` and on manual dispatch:
   `bun run lint:sh`, `bun run lint:compose`, `bun run agents:check` and
   `bun test tests/unit`.
 - **Test suite** — `bun test`, both suites. The container suite builds the
-  **Workspace image** and pulls two **Inner images** through the **Embedded
+  **Workspace image** and pulls three **Inner images** through the **Embedded
   Docker** (see [Testing](#testing)), which makes it the slow job. It needs
   **Hygiene** to pass first and gets one full retry: the **Inner images**
   come from Docker Hub, so a registry hiccup gets a second chance, while a

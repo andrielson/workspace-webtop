@@ -81,7 +81,7 @@ describe('the repository Dockerfile', () => {
     expect(ports).toContain('22')
   })
 
-  test('copies to /etc/docker/daemon.json a configuration that keeps the Embedded Docker data under /config', async () => {
+  test('copies to /etc/docker/daemon.json a configuration that keeps the Embedded Docker data in a directory of its own under /config', async () => {
     // dockerd reads its configuration from that path by default.
     const copy = parseCopies(await dockerfile).find((instruction) => instruction.target === '/etc/docker/daemon.json')
     expect(copy?.sources).toHaveLength(1)
@@ -90,8 +90,11 @@ describe('the repository Dockerfile', () => {
     expect(copy?.sources.map((source) => resolve(buildContextDirectory, source))).toEqual([daemonJsonPath])
 
     const daemon = JSON.parse(await Bun.file(daemonJsonPath).text()) as Record<string, unknown>
-    // Under /config — the volume that survives a Recreation — and not /config itself.
-    expect(daemon['data-root']).toMatch(/^\/config\/.+/)
+    // Under /config — the volume that survives a Recreation — as a single
+    // directory directly below it: not /config itself, and not a path nested
+    // deeper, whose missing parents the daemon would create as root
+    // (docs/adr/0002-embedded-docker-data-directory-under-config.md).
+    expect(daemon['data-root']).toMatch(/^\/config\/[^/]+$/)
   })
 
   test('copies the SSH server policy to the path sshd reads by default', async () => {
