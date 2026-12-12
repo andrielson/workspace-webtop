@@ -1,10 +1,10 @@
 # bun-devops-template
 
 A GitHub template for Bun-based DevOps projects: the quality tooling, git
-hooks, continuous integration and agent tooling are prewired — bring your
-own code. There is no application entry point (`index.ts` was intentionally
-removed): what this repository builds is the Workspace image described
-below.
+hooks, continuous integration, automated releases and agent tooling are
+prewired — bring your own code. There is no application entry point
+(`index.ts` was intentionally removed): what this repository builds is the
+Workspace image described below.
 
 Generated with `bun init` (Bun v1.4.2); the tooling set is distilled from
 [rtx-workspace](https://github.com/andrielson/rtx-workspace), the first
@@ -52,8 +52,12 @@ docker build --tag workspace-webtop:local src
 
 The base is the rolling `ubuntu-xfce` tag pinned by digest. Renovate follows
 the digest and proposes the upstream builds as pull requests (see
-[Dependency updates](#dependency-updates)), so a base bump is never done by
-hand.
+[Dependency updates](#dependency-updates)), so a Webtop image bump is never
+done by hand.
+
+Each release of the image is published to GHCR as
+`ghcr.io/andrielson/workspace-webtop`, tagged `vX.Y.Z` and `latest` (see
+[Releases](#releases)).
 
 ### Run
 
@@ -183,8 +187,10 @@ Two suites:
 - **Unit** (`tests/unit/`) — the test helpers; the image sources read as
   files (the Dockerfile's base reference, exposed port and copies, the daemon
   configuration, the SSH policy, the s6 service tree against its contract);
-  and the host-key script run with stand-in commands first on `PATH`. No
-  Docker, well under a second. The pre-commit hook and CI run it.
+  the host-key script and the release build script with stand-in commands
+  first on `PATH`; the commitlint configuration through its own CLI; and the
+  Renovate rules against the pins they must cover. No Docker, about a second.
+  The pre-commit hook and CI run it.
 - **Container** (`tests/container/`) — the built image, through the Compose
   fixture in `tests/fixtures/`: its contract (the files it carries, the policy
   `sshd -T` reports, `sshd` supervised by s6), the **Embedded Docker** as
@@ -267,6 +273,12 @@ file outside `skills/` directories (`git ls-files`), so it respects
 `.gitignore`. The one shell file it cannot see is the extensionless
 `svc-ssh/run` shim (see [Services and scripts under `src/`](#services-and-scripts-under-src)).
 
+The policy declares bash, since most scripts here are bash. The exception is
+`scripts/release-image.sh`: it is POSIX sh, because it runs on the GitHub
+runner's `/bin/sh`, and it says so with a `# shellcheck shell=sh` directive —
+`lint:sh` then checks it as POSIX sh, so a bashism fails the gate instead of
+the release.
+
 ## Git hooks (Husky)
 
 Hooks run through [Husky](https://typicode.github.io/husky/) and activate
@@ -294,29 +306,36 @@ extension for markdown, YAML, shell and Dockerfile.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` is one workflow with three jobs, triggered on
+`.github/workflows/ci.yml` is one workflow with four jobs, triggered on
 every pull request (opened, synchronized, reopened and marked ready for
 review), on every push to `main` and on manual dispatch:
 
 - **Changed paths** — diffs the commit range of the event and decides which
-  of the other two jobs the changes concern.
+  of the jobs the changes concern.
 - **Hygiene** — the gates of the pre-commit hook over the whole repository,
   plus the Compose schema check: `bun install --frozen-lockfile`, then
   `bun run lint`, `bun run format:check`, `bun run typecheck`,
   `bun run lint:sh`, `bun run lint:compose`, `bun run agents:check` and
-  `bun test tests/unit`.
+  `bun test tests/unit`. On a pull request it also runs commitlint on the
+  title, which the squash merge turns into the commit (see
+  [Releases](#releases)).
 - **Test suite** — `bun test`, both suites. The container suite builds the
   **Workspace image** and pulls three **Inner images** through the **Embedded
   Docker** (see [Testing](#testing)), which makes it the slow job. It needs
   **Hygiene** to pass first and gets one full retry: the **Inner images**
   come from Docker Hub, so a registry hiccup gets a second chance, while a
   real regression fails twice.
+- **Release** — `semantic-release`, on a push to `main` or a manual dispatch
+  and never on a pull request: it publishes the **Workspace image** to GHCR,
+  then the git tag and the GitHub Release (see [Releases](#releases)).
 
-The changed paths decide which of the two run. A change to `src/`, `tests/`,
-the workflow itself or the dependency manifests (`package.json`, `bun.lock`)
-runs both jobs. Any other change that is not documentation runs **Hygiene**
-only. Documentation alone (`README.md`, `GLOSSARY.md`, `docs/`) runs
-neither: no gate reads it, and the pre-commit hook formatted it on commit.
+The changed paths decide which of **Hygiene** and **Test suite** run. A
+change to `src/`, `tests/`, the workflow itself, the dependency manifests
+(`package.json`, `bun.lock`) or the release tooling the unit suite reads
+(`renovate.json`, `commitlint.config.js`, `scripts/release-image.sh`) runs
+both. Any other change that is not documentation runs **Hygiene** only.
+Documentation alone (`README.md`, `GLOSSARY.md`, `docs/`) runs neither: no
+gate reads it, and the pre-commit hook formatted it on commit.
 
 The event decides the rest. A draft pull request runs **Hygiene** only;
 **Test suite** joins when the pull request is marked ready for review. A
@@ -324,6 +343,13 @@ push to `main` runs **Hygiene** only, since a change reaches `main` through
 a pull request where the suite already ran. A manual dispatch runs both jobs
 whatever the paths. A skipped job still reports its check as skipped, so a
 required check is never left waiting.
+
+**Release** cannot simply depend on those two, because each is skipped by
+design and a skipped job skips whatever depends on it. It waits for them and
+reads their results instead: it runs on every push to `main` where **Changed
+paths** succeeded and neither gate failed, and on a manual dispatch only once
+the suite has passed too. A superseded run is cancelled on a pull request but
+never on `main`, where it may be in the middle of publishing.
 
 Before the suite, **Test suite** pulls the latest release of the image from
 GHCR (`ghcr.io/andrielson/workspace-webtop:latest`) and warms the build
@@ -334,7 +360,47 @@ Bun comes from the `packageManager` field in `package.json`
 (`bun-version-file` in `oven-sh/setup-bun`), so CI runs the same Bun
 version as the local hooks. ShellCheck is installed from a pinned release
 tarball, because the GitHub-hosted runner image ships a version older than
-the one listed in Prerequisites.
+the one listed in Prerequisites. The **Release** job is the one job with no
+Bun at all: it runs semantic-release on a Node it sets up and pins itself.
+
+## Releases
+
+A merge to `main` becomes a versioned **Workspace image** on GHCR, and nobody
+bumps a version by hand
+([ADR 0003](docs/adr/0003-conventional-commit-versioning-via-semantic-release.md)):
+
+1. **The title is the commit.** Pull requests are squash-merged and the title
+   becomes the commit on `main`, so it has to be a conventional commit
+   (`feat:`, `fix:`, `ci:`, …): commitlint checks it in the **Hygiene** job,
+   from `commitlint.config.js`.
+2. **The commits decide the version.** On the push to `main`, the **Release**
+   job runs semantic-release (`release.config.js`) over the commits since
+   the last release: `feat` bumps the minor, `fix` the patch and a breaking
+   change the major. Anything else — `ci:`, `docs:`, `test:` — releases
+   nothing.
+3. **The image is published first.** semantic-release calls
+   `scripts/release-image.sh <X.Y.Z>`, which builds `src/` for `linux/amd64`
+   and pushes `ghcr.io/andrielson/workspace-webtop:vX.Y.Z` and `:latest`,
+   with the build cache the **Test suite** job later warms from.
+4. **The tag is the publication record.** Only once the push succeeded does
+   the git tag `vX.Y.Z` land, followed by the GitHub Release that carries the
+   notes — there is no CHANGELOG file. A failed build leaves no tag behind,
+   and the next release-worthy merge tries the whole range again.
+
+For the same reason a new build of the Webtop image is typed `fix:`: a
+Renovate pull request merged with the default `chore` prefix would ship a
+changed image under no new version.
+
+semantic-release is not a dependency of this project. The **Release** job
+runs it, with its exec plugin, from exact `npx --package` pins on a Node the
+job sets up itself — the one place where something runs on Node rather than
+Bun. Renovate proposes their updates; those pull requests are merged by
+hand, since no pull request can exercise them.
+
+The first release creates the image on GHCR as a private package. Switch it
+to public once (package page, Settings, Change visibility) for an anonymous
+`docker pull` to work: the **Test suite** job's cache warm-up pulls
+anonymously.
 
 ## Dependency updates
 
@@ -344,19 +410,34 @@ configured in `renovate.json`:
 - **Cadence** — update PRs open on Mondays (before 06:00 UTC). Lock file
   maintenance, which refreshes the transitive dependencies in `bun.lock`,
   runs on Thursdays so the two never fight over the lockfile.
+- **The Webtop image** — `src/Dockerfile` references the rolling
+  `ubuntu-xfce` tag pinned by digest, and Renovate follows the digest: every
+  upstream build arrives as a pull request. It is typed `fix`, so the merge
+  publishes a patch release — the default `chore` prefix would ship a changed
+  image under no new version — and it merges by itself once CI is green,
+  under the cooldown and the schedule above.
 - **Grouping** — minor and patch updates share one PR; a major update gets
   a PR of its own.
 - **Lockstep** — the `$schema` URL in `biome.json` carries the
   `@biomejs/biome` version, and both always travel in the same PR. The Bun
   version in `packageManager` is updated like any other dependency.
 - **Automerge** — PRs for minor, patch and lock file maintenance updates
-  merge themselves once CI is green; majors and everything else wait for a
-  manual merge.
+  merge themselves once CI is green, by squash, which is how pull requests
+  merge here; majors and everything else wait for a manual merge.
+- **Tooling pinned in the workflow** — ShellCheck, semantic-release, its exec
+  plugin and the Node that runs them are pinned in `.github/workflows/ci.yml`
+  and tracked by the regex managers of `renovate.json`. Each keeps a PR of
+  its own and is merged by hand.
 - **Cooldown** — a release must be three days old before it is proposed.
   Lock file maintenance is exempt: the age check cannot be applied when
   Bun regenerates the lockfile.
 - **Vulnerability alerts** — direct dependencies with an
   [OSV](https://osv.dev/) advisory get a PR through the same pipeline.
+
+The dependency dashboard is off, so a rule that quietly stops covering a pin
+would go unnoticed: `bun test tests/unit` fails on a version literal in the
+workflow that no manager extracts, on a Webtop image bump that is not typed
+`fix`, and on an automerge rule that does not merge by squash.
 
 ### Enabling it in a derived project
 

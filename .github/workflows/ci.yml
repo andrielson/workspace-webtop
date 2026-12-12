@@ -1,4 +1,6 @@
-# One workflow, three jobs: changed-path gating, hygiene and the test suite.
+# One workflow, four jobs: changed-path gating, hygiene, the test suite and
+# the release
+# (docs/adr/0003-conventional-commit-versioning-via-semantic-release.md).
 #
 # No workflow-level `paths` filter: a required check has to report on every
 # pull request, and a workflow skipped by path filtering never reports its
@@ -14,18 +16,20 @@ on:
       - main
   workflow_dispatch:
 
-# Fork pull requests run with a read-only token and no secrets, and this
-# workflow only reads. It must never use pull_request_target (base-repo
-# permissions over fork code). Third-party actions are pinned by commit SHA,
-# never by a moving tag; the comment on each pin names the version.
+# Fork pull requests run with a read-only token and no secrets, and only the
+# release job writes: it runs on a push to main or a manual dispatch, never
+# on a pull request. This workflow must never use pull_request_target
+# (base-repo permissions over fork code). Third-party actions are pinned by
+# commit SHA, never by a moving tag; the comment on each pin names the version.
 permissions:
   contents: read
 
 # One group per pull request, one per branch elsewhere. A superseded pull
-# request run is cancelled.
+# request run is cancelled; a run on main is not, because it may be in the
+# middle of publishing a release.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -35,7 +39,8 @@ jobs:
     outputs:
       # `hygiene` gates the Hygiene job, `tests` the Test suite job. The
       # tests gate paths are a subset of hygiene's, so a run with the tests
-      # gate true always has the hygiene gate true too.
+      # gate true always has the hygiene gate true too. The release job reads
+      # both jobs' results rather than a gate of its own.
       hygiene: ${{ steps.filter.outputs.hygiene }}
       tests: ${{ steps.filter.outputs.tests }}
     steps:
@@ -71,8 +76,11 @@ jobs:
 
           # The tests gate is what the suites build and run against: the
           # image, the suites and their fixture, this workflow (the job's
-          # own definition) and the dependency manifests.
-          test_paths=$(git diff --name-only "${range}" -- src tests .github/workflows/ci.yml package.json bun.lock)
+          # own definition), the dependency manifests, and the release
+          # tooling the unit suite reads.
+          test_paths=$(git diff --name-only "${range}" -- \
+            src tests .github/workflows/ci.yml package.json bun.lock \
+            renovate.json commitlint.config.js scripts/release-image.sh)
 
           # The hygiene gate is everything a hygiene step reads, and that is
           # the whole repository: Biome and Prettier are repo-wide, and the
@@ -113,6 +121,17 @@ jobs:
           bun-version-file: package.json
       - name: Install dependencies
         run: HUSKY=0 bun install --frozen-lockfile
+      # Squash merges make the pull request title the commit, and conventional
+      # commits drive semantic-release: a non-conventional title would
+      # silently release nothing on merge. Pushes and dispatches carry no
+      # title to check (it was gated when the pull request ran).
+      - name: Commitlint (pull request title)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # shellcheck disable=SC2154  # PR_TITLE is the step's env
+          printf '%s\n' "${PR_TITLE}" | bunx commitlint
       # apt ships an older minor than the 0.10+ the README requires. The
       # tarball holds a directory named after the release, with the binary
       # in it.
@@ -207,3 +226,83 @@ jobs:
         if: steps.suite.outcome == 'failure'
         timeout-minutes: 20
         run: bun test
+
+  # The release
+  # (docs/adr/0003-conventional-commit-versioning-via-semantic-release.md):
+  # conventional commits drive semantic-release, which publishes the Workspace
+  # image to GHCR (through scripts/release-image.sh in the exec plugin's
+  # prepare phase), then pushes the git tag and opens the GitHub Release.
+  # Versions are never bumped by hand: semantic-release itself decides whether
+  # the commits since the last release add up to one.
+  release:
+    name: Release
+    needs: [changes, hygiene, test-suite]
+    # Push to main or manual dispatch only, never a pull request, so a fork's
+    # pull request (read-only token) is structurally harmless; the repository
+    # identity guards against a renamed fork pushing images and tags to
+    # registries of its own. The gates are not plain `needs` here: a skipped
+    # need would skip the job, and each gate is skipped by design — Hygiene
+    # on a documentation-only diff, Test suite on every push to main (the
+    # pull request ran it). So the job reads their results: it publishes when
+    # Changed paths succeeded and neither gate failed.
+    if: >-
+      !cancelled() &&
+      github.repository == 'andrielson/workspace-webtop' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.test-suite.result == 'success' || needs.test-suite.result == 'skipped')
+    runs-on: ubuntu-latest
+    # Above the image build and push and semantic-release's own overhead.
+    timeout-minutes: 30
+    # contents: write pushes the git tag and opens the GitHub Release;
+    # packages: write pushes the image to GHCR.
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      # Full history: semantic-release diffs the commit range back to the
+      # last release's tag (the seed tag v0.1.0 anchors the series).
+      - name: Check out the repository (full history, for the release range)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # semantic-release 26 requires Node 26.13 or later; the runner image
+      # ships Node 24. The Node is pinned here, and Renovate tracks the pin.
+      - name: Set up Node (the version semantic-release requires)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.0"
+      # The release build's --cache-to exports registry cache, which the
+      # default docker driver exports only with the containerd image store
+      # enabled; a docker-container builder exports it however the runner's
+      # daemon is configured.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Zero project dependencies: semantic-release and the exec plugin run
+      # from pinned npx packages on the Node set up above, never under Bun
+      # and never from this repository's dependency tree. An unpinned plugin
+      # breaks a release as surely as an unpinned core, hence the exact
+      # versions; Renovate opens their updates, which are merged by hand.
+      # GITHUB_TOKEN carries the job's contents: write (tag push and GitHub
+      # Release) and packages: write (image push, via the login above).
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npx --yes \
+            --package semantic-release@26.0.2 \
+            --package @semantic-release/exec@7.1.0 \
+            semantic-release
+      # ONE-TIME manual step after the first release: the push above created
+      # the GHCR package as private. Flip it to public once (package page,
+      # Settings, Danger Zone, Change visibility), or every anonymous
+      # `docker pull` of the image will keep demanding a token — the Test
+      # suite job's cache warm-up pulls anonymously.

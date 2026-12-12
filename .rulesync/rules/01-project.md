@@ -10,7 +10,7 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Repository state
 
-This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no application entry point — `index.ts` was intentionally removed; the product is the Workspace image built by `src/Dockerfile` (see **Workspace image**). The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, a test suite of two (see **Testing**), Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` covers them like every other file.
+This is a GitHub template for Bun-based DevOps projects (created with `bun init`, Bun v1.4.2). There is no application entry point — `index.ts` was intentionally removed; the product is the Workspace image built by `src/Dockerfile` (see **Workspace image**). The quality tooling is prewired: Biome and Prettier with strict ownership, ShellCheck, `tsc`, a test suite of two (see **Testing**), Husky hooks (activated by `bun install`), continuous integration (`.github/workflows/ci.yml`), automated releases (semantic-release, `release.config.js`; see **Releases**), automated dependency updates (Renovate, `renovate.json`), and the agent tooling described below. The `.husky/*.ts` hooks count as TypeScript inputs, so `bun run typecheck` covers them like every other file.
 
 ## Workspace image
 
@@ -55,7 +55,7 @@ This is a GitHub template for Bun-based DevOps projects (created with `bun init`
 
 `bun test` runs two suites; the commands are under **Commands**. Consult the `tdd` skill before adding a test.
 
-- **Unit** (`tests/unit/`) needs no Docker and runs in the pre-commit hook and in CI: the test helpers, the image sources read as files, and `init-ssh-host-keys/run.sh` under PATH shims.
+- **Unit** (`tests/unit/`) needs no Docker and runs in the pre-commit hook and in CI: the test helpers, the image sources read as files, `init-ssh-host-keys/run.sh` and `scripts/release-image.sh` under PATH shims, `commitlint.config.js` through its own CLI, and the Renovate rules against the pins they must cover.
 - **Container** (`tests/container/`) builds the image and runs it through `tests/fixtures/docker-compose.yml`: the image contract, the Embedded Docker as `abc`, persistence across a Restart and a Recreation, the SSH server and the host keys. It stays outside the hooks because it builds an image; CI runs it in the **Test suite** job (see **Continuous integration**). Without Docker it skips with a visible notice; under `CI` the same condition throws, so a required check never passes with everything skipped.
 
 How the suites are written:
@@ -181,19 +181,31 @@ Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root, created lazily
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` has three jobs, all with Bun taken from the `packageManager` field in `package.json`:
+`.github/workflows/ci.yml` has four jobs, all with Bun taken from the `packageManager` field in `package.json` except **Release**, which runs on Node:
 
-- **Changed paths** diffs the commit range of the event and gates the other two jobs. **Hygiene** runs unless only documentation changed (`README.md`, `GLOSSARY.md`, `docs/`). **Test suite** runs only when `src`, `tests`, the workflow or the dependency manifests (`package.json`, `bun.lock`) changed, and only on a pull request that is not a draft or on a manual dispatch — never on a push to `main`.
-- **Hygiene** is the gates of the pre-commit hook run over the whole repository, plus the Compose schema check (`bun run lint:compose`). ShellCheck comes from a release tarball pinned in the workflow: the runner's apt package is older than the README requires.
+- **Changed paths** diffs the commit range of the event and gates **Hygiene** and **Test suite**. **Hygiene** runs unless only documentation changed (`README.md`, `GLOSSARY.md`, `docs/`). **Test suite** runs only when `src`, `tests`, the workflow, the dependency manifests (`package.json`, `bun.lock`) or the release tooling the unit suite reads (`renovate.json`, `commitlint.config.js`, `scripts/release-image.sh`) changed, and only on a pull request that is not a draft or on a manual dispatch — never on a push to `main`.
+- **Hygiene** is the gates of the pre-commit hook run over the whole repository, plus the Compose schema check (`bun run lint:compose`) and, on a pull request, commitlint on its title. ShellCheck comes from a release tarball pinned in the workflow: the runner's apt package is older than the README requires.
 - **Test suite** is `bun test` — both suites, the container suite included — with one full retry, after warming the build cache from the latest release of the image on GHCR.
+- **Release** runs on a push to `main` or a manual dispatch, never on a pull request. It reads the results of the gates instead of depending on them plainly, since each is skipped by design: it publishes when **Changed paths** succeeded and neither gate failed.
 
-When a gate is added to the pre-commit hook, add it to the **Hygiene** job too, and the other way around: the hook protects commits, the workflow protects what bots and other people push. When the suites start reading a file outside `src/` and `tests/`, add its path to the tests gate of the **Changed paths** job.
+When a gate is added to the pre-commit hook, add it to the **Hygiene** job too, and the other way around: the hook protects commits, the workflow protects what bots and other people push. The exception is commitlint, which has no counterpart in a hook: a hook sees commit messages, and the pull request title is what the squash merge turns into the commit. When the suites start reading a file outside `src/` and `tests/`, add its path to the tests gate of the **Changed paths** job.
+
+## Releases
+
+Versions come from the conventional commits on `main`, and no file carries one: `semantic-release` (`release.config.js`) derives each. The decision and its reasons are in `docs/adr/0003-conventional-commit-versioning-via-semantic-release.md`.
+
+- Work lands through a pull request with a conventional-commit title, squash-merged: the title becomes the commit, and **Hygiene** checks it with commitlint (`commitlint.config.js`). `feat` releases a minor, `fix` a patch and a breaking change a major; anything else releases nothing.
+- On a push to `main`, the **Release** job runs semantic-release, which calls `scripts/release-image.sh <X.Y.Z>` to build and push the Workspace image to `ghcr.io/andrielson/workspace-webtop` as `vX.Y.Z` and `latest`, then pushes the git tag and opens the GitHub Release. The image push runs in `prepare`, before the tag: a failed build leaves no tag behind.
+- Releases come only from that job: the version, the git tag and the GitHub Release are its to create. `release.config.js` stays without `@semantic-release/git` and `@semantic-release/npm`, so no release commit goes to `main` and the release notes live in the GitHub Release.
+- The job runs semantic-release and `@semantic-release/exec` from exact `npx --package` pins on a Node it sets up itself. They stay out of the dependency tree, and this is the one place where something runs on Node rather than Bun.
 
 ## Dependency updates
 
 Renovate keeps dependencies current through `renovate.json` (the Mend-hosted GitHub App; cadence and grouping are described in the README). Routine version bumps are therefore not done by hand: merge the Renovate PRs instead.
 
-- Minor, patch and lock file maintenance PRs merge themselves once CI is green. Majors and everything else need a manual merge, after the usual checks.
+- The Webtop image is followed by the digest of its reference: every upstream build arrives as a PR typed `fix`, so the merge publishes a patch release, and the PR merges by itself once CI is green.
+- Minor, patch and lock file maintenance PRs merge themselves once CI is green, by squash. Majors and everything else need a manual merge, after the usual checks.
+- The tooling pinned in the workflow — ShellCheck, semantic-release, its exec plugin and the Node that runs them — keeps a PR of its own and is merged by hand. A unit test fails when a version literal in the workflow has no manager in `renovate.json`.
 - The `$schema` URL in `biome.json` carries the `@biomejs/biome` version. Renovate keeps both in the same PR; when bumping Biome by hand, bump the `$schema` in the same change.
 - `packageManager` (Bun) is a dependency like any other. CI and Renovate both install the Bun it declares, so a `packageManager` bump is tested with the new version.
 - The dependency dashboard is off on purpose: issues are the request surface for agent triage (see `docs/agents/issue-tracker.md`), and the dashboard would add a bot-authored issue to every triage.

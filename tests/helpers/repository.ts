@@ -17,3 +17,10 @@ export const hostKeysScriptPath = join(serviceTreeDirectory, 'init-ssh-host-keys
 // identity (tests/helpers/compose-project.ts).
 export const composeFilePath = join(repositoryRoot, 'tests', 'fixtures', 'docker-compose.yml')
 export const composeEnvPath = join(repositoryRoot, 'tests', '.env')
+
+// The release tooling: the workflow that gates and publishes, the script that
+// builds and pushes the release image, and the configurations commitlint and
+// Renovate read.
+export const workflowPath = join(repositoryRoot, '.github', 'workflows', 'ci.yml')
+export const releaseImagePath = join(repositoryRoot, 'scripts', 'release-image.sh')
+export const renovateConfigPath = join(repositoryRoot, 'renovate.json')

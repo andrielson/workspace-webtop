@@ -13,6 +13,34 @@
     "enabled": true,
     "schedule": ["before 6am on Thursday"]
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "ShellCheck, pinned in the CI workflow",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["(?:^|\\n)\\s*shellcheck_version=[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?"],
+      "datasourceTemplate": "github-tags",
+      "depNameTemplate": "koalaman/shellcheck"
+    },
+    {
+      "customType": "regex",
+      "description": "semantic-release and its exec plugin, pinned in the CI workflow",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": [
+        "(?:^|\\n)\\s*--package (?<depName>semantic-release|@semantic-release/exec)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "{{{depName}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "The Node that runs semantic-release, pinned in the CI workflow",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["(?:^|\\n)\\s*node-version: [\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"],
+      "datasourceTemplate": "node-version",
+      "depNameTemplate": "node"
+    }
+  ],
   "packageRules": [
     {
       "description": "Keep the biome.json $schema in the same PR as the @biomejs/biome bump",
@@ -20,16 +48,31 @@
       "groupName": "biome"
     },
     {
-      "description": "Group minor and patch updates into a single PR; majors stay separate",
+      "description": "Group minor and patch updates into a single PR; majors stay separate. The tooling pinned in the workflow stays out, so each keeps a PR of its own",
       "matchUpdateTypes": ["minor", "patch"],
+      "matchDepNames": ["!semantic-release", "!@semantic-release/exec", "!node", "!koalaman/shellcheck"],
       "groupName": "all non-major dependencies"
     },
     {
-      "description": "Automerge non-major updates and lock file maintenance once CI is green; majors stay manual",
+      "description": "Automerge non-major updates and lock file maintenance once CI is green; majors stay manual. squash is how pull requests merge here: an explicit rebase strategy would stop automerging once main is squash-only",
       "matchUpdateTypes": ["minor", "patch", "lockFileMaintenance"],
       "automerge": true,
       "platformAutomerge": false,
-      "automergeStrategy": "rebase"
+      "automergeStrategy": "squash"
+    },
+    {
+      "description": "A new build of the Webtop image changes the published Workspace image, so its bump is typed fix: semantic-release then publishes a patch release, where the default chore prefix would ship a changed image under no new version. The bump is never done by hand: it merges by itself once CI is green",
+      "matchPackageNames": ["linuxserver/webtop"],
+      "matchUpdateTypes": ["digest", "pinDigest"],
+      "semanticCommitType": "fix",
+      "automerge": true,
+      "platformAutomerge": false,
+      "automergeStrategy": "squash"
+    },
+    {
+      "description": "The tooling pinned in the workflow — the release tooling, the Node that runs it and ShellCheck — is merged by hand: the release tooling runs only on main, so no pull request can exercise its bump, and the CI's own tooling is reviewed like a change to the workflow itself. Last, so it overrides the automerge rule above",
+      "matchDepNames": ["semantic-release", "@semantic-release/exec", "node", "koalaman/shellcheck"],
+      "automerge": false
     }
   ]
 }
