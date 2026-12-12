@@ -1,7 +1,8 @@
 // Unit suite for renovate.json: the guard that keeps its rules in step with
 // what they must cover. The dependency dashboard is off, so a pin no rule
-// extracts, a bump typed so that it never releases and an automerge the
-// repository cannot perform would each fail silently in production.
+// extracts, a bump typed so that it never releases, an automerge the
+// repository cannot perform and a cooldown that holds a branch forever would
+// each fail silently in production.
 import { describe, expect, test } from 'bun:test'
 
 import { parseBaseImages, readDockerfile } from '../helpers/dockerfile.ts'
@@ -56,6 +57,20 @@ describe('Renovate merges the way the repository does', () => {
       expect(rule.automergeStrategy).toBe('squash')
       expect(rule.platformAutomerge).toBe(false)
     }
+  })
+})
+
+// Bun regenerates the whole lockfile, so Renovate has no release timestamp to
+// age a lock file maintenance update against. Under the cooldown it treats the
+// update as too new: its stability check stays pending, and the automerge
+// above waits for it forever. Renovate's own security:minimumReleaseAge
+// presets exempt the update type the same way.
+describe('Renovate keeps the cooldown from holding lock file maintenance', () => {
+  test('lock file maintenance is exempt from the cooldown: with no release timestamp to age against, the cooldown would hold its branch forever', () => {
+    const exempt = config.packageRules.filter(
+      (rule) => rule.matchUpdateTypes?.includes('lockFileMaintenance') && rule.minimumReleaseAge === null,
+    )
+    expect(exempt.length).toBeGreaterThan(0)
   })
 })
 

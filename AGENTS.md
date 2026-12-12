@@ -115,7 +115,7 @@ Versions come from the conventional commits on `main`, and no file carries one: 
 Renovate keeps dependencies current through `renovate.json` (the Mend-hosted GitHub App; cadence and grouping are described in the README). Routine version bumps are therefore not done by hand: merge the Renovate PRs instead.
 
 - The Webtop image is followed by the digest of its reference: every upstream build arrives as a PR typed `fix`, so the merge publishes a patch release, and the PR merges by itself once CI is green.
-- Minor and patch PRs merge themselves once CI is green, by squash; lock file maintenance PRs do not, because the cooldown holds them (see the README). Majors and everything else need a manual merge, after the usual checks.
+- Minor, patch and lock file maintenance PRs merge themselves once CI is green, by squash. Lock file maintenance is exempt from the cooldown, which would otherwise hold its branch forever (see the README). Majors and everything else need a manual merge, after the usual checks.
 - The tooling pinned in the workflow — ShellCheck, semantic-release, its exec plugin and the Node that runs them — keeps a PR of its own and is merged by hand. A unit test fails when a version literal in the workflow has no manager in `renovate.json`.
 - The `$schema` URL in `biome.json` carries the `@biomejs/biome` version. Renovate keeps both in the same PR; when bumping Biome by hand, bump the `$schema` in the same change.
 - `packageManager` (Bun) is a dependency like any other. CI and Renovate both install the Bun it declares, so a `packageManager` bump is tested with the new version.
