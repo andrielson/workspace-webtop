@@ -425,24 +425,28 @@ so there is no onboarding PR. Job logs are on the
 - **Lockstep** — the `$schema` URL in `biome.json` carries the
   `@biomejs/biome` version, and both always travel in the same PR. The Bun
   version in `packageManager` is updated like any other dependency.
-- **Automerge** — PRs for minor and patch updates merge themselves once CI is
-  green, by squash, which is how pull requests merge here; majors and
-  everything else wait for a manual merge.
+- **Automerge** — PRs for minor, patch and lock file maintenance updates
+  merge themselves once CI is green, by squash, which is how pull requests
+  merge here; majors and everything else wait for a manual merge.
 - **Tooling pinned in the workflow** — ShellCheck, semantic-release, its exec
   plugin and the Node that runs them are pinned in `.github/workflows/ci.yml`
   and tracked by the regex managers of `renovate.json`. Each keeps a PR of
   its own and is merged by hand.
 - **Cooldown** — a release must be three days old before it is proposed.
-  Lock file maintenance has no release timestamp to age against, since Bun
-  regenerates the whole lockfile, so Renovate holds that branch instead: its
-  PR does not merge by itself while the cooldown is set.
+  Lock file maintenance is exempt, by an explicit rule: Bun regenerates the
+  whole lockfile, so Renovate has no release timestamp to age the update
+  against, and under the cooldown it would hold the branch forever — its
+  `renovate/stability-days` check would stay pending, and the PR would never
+  merge by itself. The weekly regeneration can therefore bring in transitive
+  dependencies younger than three days.
 - **Vulnerability alerts** — direct dependencies with an
   [OSV](https://osv.dev/) advisory get a PR through the same pipeline.
 
 The dependency dashboard is off, so a rule that quietly stops covering a pin
 would go unnoticed: `bun test tests/unit` fails on a version literal in the
 workflow that no manager extracts, on a Webtop image bump that is not typed
-`fix`, and on an automerge rule that does not merge by squash.
+`fix`, on an automerge rule that does not merge by squash, and on a cooldown
+that reaches lock file maintenance.
 
 ## Agent tooling
 

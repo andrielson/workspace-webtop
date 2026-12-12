@@ -61,6 +61,11 @@
       "automergeStrategy": "squash"
     },
     {
+      "description": "Lock file maintenance is exempt from the cooldown: Bun regenerates the whole lockfile, so Renovate has no release timestamp to age the update against, and under the cooldown it would hold the branch forever — its stability check stays pending, so the automerge above never runs. Renovate's own security:minimumReleaseAge presets exempt the update type the same way",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "A new build of the Webtop image changes the published Workspace image, so its bump is typed fix: semantic-release then publishes a patch release, where the default chore prefix would ship a changed image under no new version. The bump is never done by hand: it merges by itself once CI is green",
       "matchPackageNames": ["linuxserver/webtop"],
       "matchUpdateTypes": ["digest", "pinDigest"],

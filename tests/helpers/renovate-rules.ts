@@ -1,9 +1,10 @@
 // A reading of the Renovate configuration (renovate.json): which files its
 // regex custom managers apply to, what they extract from a file's content,
 // and what its package rules decide. The dependency dashboard is off, so a
-// pin no rule extracts, a bump typed so that it never releases and an
-// automerge the repository cannot perform each fail silently in production;
-// the unit suite proves the opposite against these readings.
+// pin no rule extracts, a bump typed so that it never releases, an automerge
+// the repository cannot perform and a cooldown that holds a branch forever
+// each fail silently in production; the unit suite proves the opposite
+// against these readings.
 import { renovateConfigPath } from './repository.ts'
 
 export interface RegexManager {
@@ -36,6 +37,8 @@ export interface PackageRule {
   platformAutomerge?: boolean
   automergeStrategy?: string
   semanticCommitType?: string
+  // `null` lifts, for the updates a rule matches, the cooldown set elsewhere.
+  minimumReleaseAge?: string | null
 }
 
 export interface RenovateConfig {
@@ -67,7 +70,10 @@ const isPackageRule = (value: unknown): value is PackageRule =>
   ['groupName', 'automergeStrategy', 'semanticCommitType'].every(
     (key) => value[key] === undefined || typeof value[key] === 'string',
   ) &&
-  ['automerge', 'platformAutomerge'].every((key) => value[key] === undefined || typeof value[key] === 'boolean')
+  ['automerge', 'platformAutomerge'].every((key) => value[key] === undefined || typeof value[key] === 'boolean') &&
+  (value.minimumReleaseAge === undefined ||
+    typeof value.minimumReleaseAge === 'string' ||
+    value.minimumReleaseAge === null)
 
 export const readRenovateConfig = async (): Promise<RenovateConfig> => {
   const config: unknown = JSON.parse(await Bun.file(renovateConfigPath).text())
