@@ -42,6 +42,11 @@ A container created through the **Embedded Docker**, running inside the **Worksp
 container**.
 _Avoid_: nested container, dind container
 
+**Embedded Docker data**:
+What the **Embedded Docker** keeps on **/config**: its images, its **Inner
+containers** and their volumes.
+_Avoid_: data-root, docker data
+
 **Restart**:
 Starting the same **Workspace container** instance again, keeping everything that is in
 it.

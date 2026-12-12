@@ -17,9 +17,10 @@ RUN apt-get update \
   && rm --recursive --force /var/lib/apt/lists/* \
   && rm --force /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
-# The Embedded Docker keeps its images and Inner containers under /config,
+# The Embedded Docker keeps its data in a directory of its own under /config,
 # the volume that survives a Recreation. Upstream's svc-docker service reads
-# this file when it starts the daemon (docs/adr/0001-docker-data-root-under-config.md).
+# this file when it starts the daemon
+# (docs/adr/0002-embedded-docker-data-directory-under-config.md).
 
 COPY docker/daemon.json /etc/docker/daemon.json
 
