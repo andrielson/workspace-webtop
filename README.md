@@ -1,14 +1,18 @@
-# bun-devops-template
+# workspace-webtop
 
-A GitHub template for Bun-based DevOps projects: the quality tooling, git
-hooks, continuous integration, automated releases and agent tooling are
-prewired — bring your own code. There is no application entry point
-(`index.ts` was intentionally removed): what this repository builds is the
-Workspace image described below.
+The **Workspace image** — the
+[Webtop image](https://docs.linuxserver.io/images/docker-webtop/) from
+LinuxServer.io (an Ubuntu desktop in the browser) plus a working **Embedded
+Docker** and an **SSH server** — turns the desktop into a development
+workspace: `abc` builds and runs **Inner containers** whose state survives a
+**Restart** and a **Recreation**, and reaches the workspace over SSH with a
+public key. This repository builds, proves and releases it; the terms are
+defined in [`GLOSSARY.md`](GLOSSARY.md).
 
-Generated with `bun init` (Bun v1.4.2); the tooling set is distilled from
-[rtx-workspace](https://github.com/andrielson/rtx-workspace), the first
-project built on it.
+Around the image, the repository carries the tooling that proves and releases
+it — a test suite of two, git hooks, continuous integration, automated
+releases, automated dependency updates and agent tooling — which comes from
+[bun-devops-template](https://github.com/andrielson/bun-devops-template).
 
 ## Prerequisites
 
@@ -23,8 +27,9 @@ project built on it.
 
 ## Getting started
 
-Use this repository as a template on GitHub ("Use this template"), clone
-the result, then:
+To use the image, pull `ghcr.io/andrielson/workspace-webtop` and run it with
+the posture under [Run](#run); nothing needs to be cloned for that. To work on
+the repository, clone it and install the dependencies:
 
 ```bash
 bun install
@@ -36,11 +41,9 @@ setup.
 
 ## The Workspace image
 
-`src/Dockerfile` builds the **Workspace image**: the
-[Webtop image](https://docs.linuxserver.io/images/docker-webtop/) from
-LinuxServer.io (an Ubuntu desktop in the browser, `linuxserver/webtop:ubuntu-xfce`)
-plus a working **Embedded Docker** and an **SSH server**. The terms are
-defined in [`GLOSSARY.md`](GLOSSARY.md).
+`src/Dockerfile` builds it on the base `linuxserver/webtop:ubuntu-xfce`, and
+the subsections below cover how to build and run it and what each added part
+does.
 
 ### Build
 
@@ -234,7 +237,6 @@ persistence tests, which build on the **Embedded Docker** tests before them.
 | `bun test tests/unit`                           | Run the unit suite alone (no Docker)                                                         |
 | `bun test tests/container`                      | Run the container suite alone (builds the image)                                             |
 | `bun run lint:compose`                          | Validate the test Compose file (`docker compose config --quiet` — client-side)               |
-| `bun build <entry>`                             | Bundle an entrypoint (`.ts`, `.html`, `.css`)                                                |
 | `docker build --tag workspace-webtop:local src` | Build the Workspace image (context: `src/`)                                                  |
 
 ## Lint, formatting and type checking
@@ -404,7 +406,10 @@ suite** job's cache warm-up relies on.
 ## Dependency updates
 
 Dependencies are kept current by [Renovate](https://docs.renovatebot.com/),
-configured in `renovate.json`:
+the Mend-hosted GitHub App, configured in `renovate.json`. The app is
+installed on this repository, and the configuration is on the default branch,
+so there is no onboarding PR. Job logs are on the
+[Mend Developer Portal](https://developer.mend.io).
 
 - **Cadence** — update PRs open on Mondays (before 06:00 UTC). Lock file
   maintenance, which refreshes the transitive dependencies in `bun.lock`,
@@ -420,16 +425,17 @@ configured in `renovate.json`:
 - **Lockstep** — the `$schema` URL in `biome.json` carries the
   `@biomejs/biome` version, and both always travel in the same PR. The Bun
   version in `packageManager` is updated like any other dependency.
-- **Automerge** — PRs for minor, patch and lock file maintenance updates
-  merge themselves once CI is green, by squash, which is how pull requests
-  merge here; majors and everything else wait for a manual merge.
+- **Automerge** — PRs for minor and patch updates merge themselves once CI is
+  green, by squash, which is how pull requests merge here; majors and
+  everything else wait for a manual merge.
 - **Tooling pinned in the workflow** — ShellCheck, semantic-release, its exec
   plugin and the Node that runs them are pinned in `.github/workflows/ci.yml`
   and tracked by the regex managers of `renovate.json`. Each keeps a PR of
   its own and is merged by hand.
 - **Cooldown** — a release must be three days old before it is proposed.
-  Lock file maintenance is exempt: the age check cannot be applied when
-  Bun regenerates the lockfile.
+  Lock file maintenance has no release timestamp to age against, since Bun
+  regenerates the whole lockfile, so Renovate holds that branch instead: its
+  PR does not merge by itself while the cooldown is set.
 - **Vulnerability alerts** — direct dependencies with an
   [OSV](https://osv.dev/) advisory get a PR through the same pipeline.
 
@@ -438,20 +444,9 @@ would go unnoticed: `bun test tests/unit` fails on a version literal in the
 workflow that no manager extracts, on a Webtop image bump that is not typed
 `fix`, and on an automerge rule that does not merge by squash.
 
-### Enabling it in a derived project
-
-`renovate.json` ships with the template, but the app does not. Install
-[Renovate](https://github.com/apps/renovate) on the account or organization
-that owns the derived repository, choose **Only select repositories** and
-pick the project. The configuration is already on the default branch, so
-there is no onboarding PR: the first update PRs arrive at the next scheduled
-window. Installing the app on **All repositories** starts it in silent mode
-(no PRs) until you switch it to interactive mode. Job logs are on the
-[Mend Developer Portal](https://developer.mend.io).
-
 ## Agent tooling
 
-The template ships coding-agent tooling alongside the code:
+The repository ships coding-agent tooling alongside the image:
 
 - **rulesync** — `.rulesync/` is the source of truth for the instruction
   files and permissions of the agents this repository is configured for:
