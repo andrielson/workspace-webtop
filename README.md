@@ -346,6 +346,17 @@ a pull request where the suite already ran. A manual dispatch runs both jobs
 whatever the paths. A skipped job still reports its check as skipped, so a
 required check is never left waiting.
 
+`main` is protected by a ruleset, "main: pull requests with CI gates", so
+the flow above is enforced rather than assumed: a change lands only through
+a pull request whose **Hygiene** and **Test suite** checks have reported, on
+a branch up to date with `main`, so the checks ran against the code they
+merge into. No approval is required, which keeps Renovate's automerge
+working (see [Dependency updates](#dependency-updates)), and nobody bypasses
+the rules, administrators included: a direct push to `main` is rejected, and
+the branch can be neither force-pushed nor deleted. Squash is the only merge
+method, head branches are deleted on merge, and the commit takes the title
+of the pull request.
+
 **Release** cannot simply depend on those two, because each is skipped by
 design and a skipped job skips whatever depends on it. It waits for them and
 reads their results instead: it runs on every push to `main` where **Changed
@@ -371,10 +382,12 @@ A merge to `main` becomes a versioned **Workspace image** on GHCR, and nobody
 bumps a version by hand
 ([ADR 0003](docs/adr/0003-conventional-commit-versioning-via-semantic-release.md)):
 
-1. **The title is the commit.** Pull requests are squash-merged and the title
-   becomes the commit on `main`, so it has to be a conventional commit
-   (`feat:`, `fix:`, `ci:`, …): commitlint checks it in the **Hygiene** job,
-   from `commitlint.config.js`.
+1. **The title is the commit.** Pull requests are squash-merged — squash is
+   the only merge method, enforced by the ruleset on `main` (see
+   [Continuous integration](#continuous-integration)) — and the title becomes
+   the commit on `main`, whatever the branch's own commits are titled, so it
+   has to be a conventional commit (`feat:`, `fix:`, `ci:`, …): commitlint
+   checks it in the **Hygiene** job, from `commitlint.config.js`.
 2. **The commits decide the version.** On the push to `main`, the **Release**
    job runs semantic-release (`release.config.js`) over the commits since
    the last release: `feat` bumps the minor, `fix` the patch and a breaking
